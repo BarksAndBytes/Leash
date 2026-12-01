@@ -81,3 +81,22 @@ jobs:
             "https://central.sonatype.com/api/v1/publisher/upload?name=leash-$LEASH_VERSION&publishingType=USER_MANAGED"
           echo
           echo "Uploaded. Review and publish it at https://central.sonatype.com/publishing/deployments" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create the GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<EOF
+          Leash $LEASH_VERSION: pair your own devices by QR code and sync app data between them, with no server.
+
+          Modules: \`leash-crypto\`, \`leash-core\`, \`leash-lan\`, \`leash-tor\` (group \`io.github.barksandbytes\`, Apache-2.0).
+          Every file in the bundle is signed with the key in [KEYS.md](https://github.com/BarksAndBytes/Leash/blob/$GITHUB_REF_NAME/KEYS.md)
+          (fingerprint \`518AC6B9760442A4FFDDBD25BDD1C41F43CC2C35\`).
+
+          Security: see the [threat model](https://github.com/BarksAndBytes/Leash/blob/$GITHUB_REF_NAME/docs/threat-model.md) and
+          [review findings](https://github.com/BarksAndBytes/Leash/blob/$GITHUB_REF_NAME/docs/review-2026-11.md). The code has had an AI review,
+          not yet a human security review.
+          EOF
+          gh release create "$GITHUB_REF_NAME" "leash-$LEASH_VERSION-bundle.zip" KEYS.md \
+            --title "Leash $LEASH_VERSION" --notes-file notes.md --verify-tag
