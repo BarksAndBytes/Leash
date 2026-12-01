@@ -1,6 +1,8 @@
 package io.github.barksandbytes.leash
 
 import io.github.barksandbytes.leash.channel.Link
+import io.github.barksandbytes.leash.membership.MembershipLog
+import io.github.barksandbytes.leash.pairing.DeviceIdentity
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -44,3 +46,7 @@ fun <A, B> both(a: () -> A, b: () -> B): Pair<Result<A>, Result<B>> {
         pool.shutdownNow()
     }
 }
+
+/** Adds [who] to the group with its own binding proof, as pairing would. */
+fun MembershipLog.addDevice(by: DeviceIdentity, who: DeviceIdentity, nowMillis: Long = System.currentTimeMillis()): MembershipLog =
+    add(by, who.info, MembershipLog.bindingProof(who, groupId), nowMillis)

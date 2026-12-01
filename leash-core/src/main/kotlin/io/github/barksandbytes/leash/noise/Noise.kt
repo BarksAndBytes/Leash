@@ -33,7 +33,7 @@ const val MAX_NOISE_MESSAGE = 65_535
 private const val DH_LEN = 32
 private const val HASH_LEN = Blake2s.HASH_BYTES
 
-class CipherState internal constructor(private var key: ByteArray? = null) {
+class CipherState internal constructor(private var key: ByteArray? = null, private val requireKey: Boolean = false) {
     private var nonce: Long = 0
 
     val hasKey: Boolean get() = key != null
@@ -45,7 +45,7 @@ class CipherState internal constructor(private var key: ByteArray? = null) {
     }
 
     fun encryptWithAd(ad: ByteArray, plaintext: ByteArray): ByteArray {
-        val k = key ?: return plaintext
+        val k = key ?: if (requireKey) throw NoiseException("Session closed") else return plaintext
         if (nonce == -1L) throw NoiseException("Nonce exhausted")
         val out = ChaChaPoly.encrypt(k, nonce, ad, plaintext)
         nonce++
@@ -53,7 +53,7 @@ class CipherState internal constructor(private var key: ByteArray? = null) {
     }
 
     fun decryptWithAd(ad: ByteArray, ciphertext: ByteArray): ByteArray {
-        val k = key ?: return ciphertext
+        val k = key ?: if (requireKey) throw NoiseException("Session closed") else return ciphertext
         if (nonce == -1L) throw NoiseException("Nonce exhausted")
         val out = ChaChaPoly.decrypt(k, nonce, ad, ciphertext)
         nonce++
@@ -121,7 +121,7 @@ internal class SymmetricState(protocolName: String) {
         val (k1, k2) = Blake2s.hkdf(ck, ByteArray(0), 2)
         ck.wipe()
         cipher.destroy()
-        return CipherState(k1) to CipherState(k2)
+        return CipherState(k1, requireKey = true) to CipherState(k2, requireKey = true)
     }
 }
 
@@ -157,6 +157,14 @@ class HandshakeState(
     var handshakeHash: ByteArray? = null
         private set
 
+    private val transcript = HashMap<Int, ByteArray>()
+
+    /**
+     * The handshake hash right after message [index] (0-based). Pairing derives its check phrase from the
+     * hash after message 1, which the initiator can no longer influence once it has sent message 0.
+     */
+    fun transcriptHash(index: Int): ByteArray? = transcript[index]?.copyOf()
+
     val isComplete: Boolean get() = transport != null
 
     init {
@@ -174,6 +182,21 @@ class HandshakeState(
         check(!failed) { "Handshake already failed" }
         check(!isComplete) { "Handshake already complete" }
         check(myTurnToWrite) { "Not this side's turn to write" }
+        try {
+            return writeInner(payload)
+        } catch (e: Exception) {
+            fail()
+            throw if (e is NoiseException) e else NoiseException("Handshake failed: ${e.message}")
+        }
+    }
+
+    private fun fail() {
+        failed = true
+        localEphemeral?.privateKey?.wipe()
+        psk?.wipe()
+    }
+
+    private fun writeInner(payload: ByteArray): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         for (token in pattern.messages[messageIndex]) {
             when (token) {
@@ -227,10 +250,10 @@ class HandshakeState(
             advance()
             return payload
         } catch (e: AuthenticationException) {
-            failed = true
+            fail()
             throw NoiseException("Handshake authentication failed")
         } catch (e: NoiseException) {
-            failed = true
+            fail()
             throw e
         }
     }
@@ -252,6 +275,7 @@ class HandshakeState(
     }
 
     private fun advance() {
+        transcript[messageIndex] = ss.h.copyOf()
         messageIndex++
         if (messageIndex == pattern.messages.size) {
             handshakeHash = ss.h.copyOf()

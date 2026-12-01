@@ -27,6 +27,11 @@ class DeviceInfo(val noisePublic: ByteArray, val signingPublic: ByteArray, val n
     init {
         require(noisePublic.size == 32 && signingPublic.size == 32) { "Public keys must be 32 bytes" }
         require(name.length in 1..MAX_NAME) { "Device name must be 1-$MAX_NAME characters" }
+        // Names come from other devices and are shown when confirming a pairing: no control or
+        // direction-changing characters that could disguise what the user reads.
+        require(name.none { Character.isISOControl(it) || Character.getType(it) == Character.FORMAT.toInt() }) {
+            "Device name has characters that can't be shown safely"
+        }
     }
 
     /** Stable short ID derived from both public keys. */
@@ -47,3 +52,13 @@ class DeviceInfo(val noisePublic: ByteArray, val signingPublic: ByteArray, val n
 
 internal val b64: Base64.Encoder = Base64.getUrlEncoder().withoutPadding()
 internal val b64d: Base64.Decoder = Base64.getUrlDecoder()
+
+/**
+ * Decodes URL-safe base64 and insists on the canonical encoding (no padding, no stray low bits),
+ * so the same bytes can't be written two ways. Throws [IllegalArgumentException] otherwise.
+ */
+fun decodeB64Strict(s: String): ByteArray {
+    val bytes = b64d.decode(s)
+    require(b64.encodeToString(bytes) == s) { "Non-canonical base64" }
+    return bytes
+}

@@ -23,40 +23,76 @@ class MembershipAndQrTest {
     @Test
     fun foundAddRenameRemove() {
         var log = MembershipLog.found(a)
-        log = log.add(a, b.info, 1)
-        log = log.add(b, c.info, 2)
+        log = log.addDevice(a, b, 1)
+        log = log.addDevice(b, c, 2)
         assertEquals(setOf("A", "B", "C"), log.members.map { it.name }.toSet())
         log = log.rename(c, c.info, "Kitchen tablet", 3)
         assertEquals("Kitchen tablet", log.memberByNoiseKey(c.noise.publicKey)?.name)
         log = log.remove(a, c.info, 4)
         assertFalse(log.isMember(c.noise.publicKey))
-        assertFailsWith<MembershipException> { log.add(a, c.info, 5) }
+        assertFailsWith<MembershipException> { log.addDevice(a, c, 5) }
     }
 
     @Test
-    fun removingADeviceDropsDevicesOnlyItAdded() {
-        val log = MembershipLog.found(a).add(a, b.info, 1).add(b, c.info, 2).remove(a, b.info, 3)
+    fun devicesAddedBeforeARemovalStay() {
+        val log = MembershipLog.found(a).addDevice(a, b, 1).addDevice(b, c, 2).remove(a, b.info, 3)
         assertFalse(log.isMember(b.noise.publicKey))
-        assertFalse(log.isMember(c.noise.publicKey))
+        assertTrue(log.isMember(c.noise.publicKey))
         assertTrue(log.isMember(a.noise.publicKey))
     }
 
     @Test
-    fun mutualRemovalSettles() {
-        val log = MembershipLog.found(a).add(a, b.info, 1).add(a, c.info, 1)
-        val split1 = log.remove(b, c.info, 2)
-        val split2 = log.remove(c, b.info, 2)
+    fun removingTheFounderKeepsTheGroup() {
+        val log = MembershipLog.found(a).addDevice(a, b, 1).addDevice(a, c, 2).remove(b, a.info, 3)
+        assertFalse(log.isMember(a.noise.publicKey))
+        assertEquals(setOf("B", "C"), log.members.map { it.name }.toSet())
+        // The group still works: remaining members can add and remove.
+        val d = DeviceIdentity.generate("D")
+        assertTrue(log.addDevice(c, d, 4).isMember(d.noise.publicKey))
+    }
+
+    @Test
+    fun stolenDeviceCantActAfterItsRemoval() {
+        val d = DeviceIdentity.generate("Stolen phone")
+        val base = MembershipLog.found(a).addDevice(a, b, 1).addDevice(a, d, 2)
+        // The laptop removes the phone; meanwhile the thief, unaware, removes everyone else and adds a stranger.
+        val honest = base.remove(b, d.info, 3)
+        val evil = base.remove(d, a.info, 3).remove(d, b.info, 4).addDevice(d, c, 5)
+        val merged = honest.merge(evil.entries)
+        assertEquals(setOf("A", "B"), merged.members.map { it.name }.toSet())
+        assertEquals(merged.members, evil.merge(honest.entries).members)
+    }
+
+    @Test
+    fun mutualRemovalSeniorWins() {
+        val log = MembershipLog.found(a).addDevice(a, b, 1).addDevice(a, c, 2)
+        val split1 = log.remove(b, c.info, 3)
+        val split2 = log.remove(c, b.info, 3)
         val merged = split1.merge(split2.entries)
         assertTrue(merged.isMember(a.noise.publicKey))
-        assertFalse(merged.isMember(b.noise.publicKey))
+        assertTrue(merged.isMember(b.noise.publicKey)) // added first, so senior
         assertFalse(merged.isMember(c.noise.publicKey))
+        assertEquals(merged.members, split2.merge(split1.entries).members)
+    }
+
+    @Test
+    fun junkFromUnknownKeysIsDropped() {
+        val log = MembershipLog.found(a)
+        // A stranger signs a well-formed ADD for this group with its own key, which was never added.
+        val proof = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(MembershipLog.bindingProof(b, log.groupId))
+        val junk = io.github.barksandbytes.leash.membership.MemberEntry.create(
+            io.github.barksandbytes.leash.membership.EntryType.ADD, log.groupId, b.info, proof, log.heads, c, 5,
+        )
+        val merged = log.merge(listOf(junk))
+        assertEquals(1, merged.entries.size)
+        assertEquals(setOf("A"), merged.members.map { it.name }.toSet())
     }
 
     @Test
     fun mergeIsOrderIndependentAndSurvivesJson() {
         val base = MembershipLog.found(a)
-        val x = base.add(a, b.info, 1)
-        val y = base.add(a, c.info, 2)
+        val x = base.addDevice(a, b, 1)
+        val y = base.addDevice(a, c, 2)
         val xy = x.merge(y.entries)
         val yx = y.merge(x.entries)
         assertEquals(xy.members, yx.members)
@@ -68,10 +104,10 @@ class MembershipAndQrTest {
     @Test
     fun nonMembersCannotAddAndForgedEntriesAreRejected() {
         val log = MembershipLog.found(a)
-        assertFailsWith<MembershipException> { log.add(b, c.info) }
+        assertFailsWith<MembershipException> { log.addDevice(b, c) }
         val forged = log.toJson().replace("\"subjectName\":\"A\"", "\"subjectName\":\"Evil\"")
         assertFailsWith<MembershipException> { MembershipLog.fromJson(forged) }
-        val other = MembershipLog.found(b).add(b, c.info)
+        val other = MembershipLog.found(b).addDevice(b, c)
         assertFailsWith<MembershipException> { log.merge(other.entries) }
     }
 
@@ -79,7 +115,7 @@ class MembershipAndQrTest {
     fun outsiderSignedAddDoesNotCount() {
         val log = MembershipLog.found(a)
         // c founds its own group and "adds" itself into a's group by copying a's group ID.
-        val sneaky = MembershipLog.found(c).add(c, b.info).entries.filter { it.type.name == "ADD" }
+        val sneaky = MembershipLog.found(c).addDevice(c, b).entries.filter { it.type.name == "ADD" }
             .map { it.copy(groupId = log.groupId) }
         assertFailsWith<MembershipException> { log.merge(sneaky) } // signature covers the group ID
     }

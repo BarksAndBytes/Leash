@@ -22,7 +22,7 @@ class SyncEngineTest {
     private val host = DeviceIdentity.generate("Host")
     private val phone = DeviceIdentity.generate("Phone")
     private val laptop = DeviceIdentity.generate("Laptop")
-    private val group = MembershipLog.found(host).add(host, phone.info, 1).add(host, laptop.info, 2)
+    private val group = MembershipLog.found(host).addDevice(host, phone, 1).addDevice(host, laptop, 2)
 
     private class App(types: List<RecordType>) : SyncAdapter {
         override val recordTypes = types
@@ -44,7 +44,7 @@ class SyncEngineTest {
     private inner class Device(val id: DeviceIdentity, var time: Long = 1_000_000, membership: MembershipLog = group) {
         val app = App(types)
         var membershipSaves = 0
-        val engine = SyncEngine(id, membership, MemoryChangeStore(), app, HlcClock(id.info.id) { time }, now = { time }, onMembershipChanged = { membershipSaves++ })
+        val engine = SyncEngine("sync.test", id, membership, MemoryChangeStore(), app, HlcClock(id.info.id) { time }, now = { time }, onMembershipChanged = { membershipSaves++ })
 
         fun write(type: String, key: String, body: String?) {
             engine.record(type, key, body)
@@ -182,7 +182,7 @@ class SyncEngineTest {
         val store = MemoryChangeStore()
         val good = a.engine.record("note", "2", "also real")
         store.accept(good.copy(body = "forged"), isCurrent = true)
-        val forger = SyncEngine(host, group, store, App(types))
+        val forger = SyncEngine("sync.test", host, group, store, App(types))
         val (la, lb) = linkPair()
         val (sa, sb) = both(
             { MemberSession.open(la, "sync.test", host, group, true) },

@@ -161,11 +161,15 @@ object Blake2s {
     fun hkdf(chainingKey: ByteArray, inputKeyMaterial: ByteArray, outputs: Int): List<ByteArray> {
         require(outputs in 2..3)
         val temp = hmac(chainingKey, inputKeyMaterial)
-        val o1 = hmac(temp, byteArrayOf(1))
-        val o2 = hmac(temp, o1, byteArrayOf(2))
-        if (outputs == 2) return listOf(o1, o2)
-        val o3 = hmac(temp, o2, byteArrayOf(3))
-        return listOf(o1, o2, o3)
+        try {
+            val o1 = hmac(temp, byteArrayOf(1))
+            val o2 = hmac(temp, o1, byteArrayOf(2))
+            if (outputs == 2) return listOf(o1, o2)
+            val o3 = hmac(temp, o2, byteArrayOf(3))
+            return listOf(o1, o2, o3)
+        } finally {
+            temp.fill(0)
+        }
     }
 }
 

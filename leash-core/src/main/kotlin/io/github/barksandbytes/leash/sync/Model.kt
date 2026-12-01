@@ -11,7 +11,7 @@ import java.util.Base64
  * Orders changes correctly even when device clocks drift a little.
  */
 @Serializable
-data class Hlc(val wallMillis: Long, val counter: Int, val node: String) : Comparable<Hlc> {
+data class Hlc(val wallMillis: Long, val counter: Long, val node: String) : Comparable<Hlc> {
     override fun compareTo(other: Hlc): Int =
         compareValuesBy(this, other, { it.wallMillis }, { it.counter }, { it.node })
 
@@ -24,7 +24,11 @@ class HlcClock(private val node: String, private val now: () -> Long = System::c
     @Synchronized
     fun tick(): Hlc {
         val wall = now()
-        last = if (wall > last.wallMillis) Hlc(wall, 0, node) else Hlc(last.wallMillis, last.counter + 1, node)
+        last = when {
+            wall > last.wallMillis -> Hlc(wall, 0, node)
+            last.counter < Long.MAX_VALUE -> Hlc(last.wallMillis, last.counter + 1, node)
+            else -> Hlc(last.wallMillis + 1, 0, node)
+        }
         return last
     }
 
@@ -59,13 +63,17 @@ data class Change(
 ) {
     val isDelete: Boolean get() = body == null
 
-    internal fun signedBytes(): ByteArray = canonical("leash/change/v1", type, id, body ?: "\u0000deleted", hlc.wallMillis.toString(), hlc.counter.toString(), hlc.node, origin)
+    /** Signed bytes cover the app ID and an explicit present/deleted marker. */
+    internal fun signedBytes(appId: String): ByteArray = canonical(
+        "leash/change/v2", appId, type, id, if (body == null) "0" else "1", body ?: "",
+        hlc.wallMillis.toString(), hlc.counter.toString(), hlc.node, origin,
+    )
 
     companion object {
-        internal fun create(type: String, id: String, body: String?, hlc: Hlc, by: DeviceIdentity): Change {
+        internal fun create(appId: String, type: String, id: String, body: String?, hlc: Hlc, by: DeviceIdentity): Change {
             val origin = by.info.id
             val unsigned = Change(type, id, body, hlc, origin, "")
-            val sig = Ed25519.sign(by.signing.privateKey, unsigned.signedBytes())
+            val sig = Ed25519.sign(by.signing.privateKey, unsigned.signedBytes(appId))
             return unsigned.copy(signature = Base64.getUrlEncoder().withoutPadding().encodeToString(sig))
         }
     }
@@ -82,7 +90,7 @@ data class Command(
     val timeMillis: Long,
     val signature: String,
 ) {
-    internal fun signedBytes(): ByteArray = canonical("leash/command/v1", commandId, from, to, name, body, timeMillis.toString())
+    internal fun signedBytes(appId: String): ByteArray = canonical("leash/command/v2", appId, commandId, from, to, name, body, timeMillis.toString())
 }
 
 /** Who may change records of a type. */

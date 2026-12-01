@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   test:
+    env:
+      HAS_SIGNING_KEY: ${{ secrets.SIGNING_KEY != '' }}
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -23,9 +25,78 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Build and test
         run: ./gradlew check --stacktrace
+      - name: Check release signing (same steps as a release, nothing is published)
+        if: matrix.os == 'ubuntu-latest' && env.HAS_SIGNING_KEY == 'true'
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          LEASH_VERSION: 0.0.0-ci
+        run: |
+          ./gradlew publishAllPublicationsToStagingRepository --stacktrace
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
+          printf '%s' "$SIGNING_KEY" | gpg --batch --import 2>/dev/null
+          want="$(sed -n 's/^Fingerprint: *//p' KEYS.md | tr -d ' ')"
+          n=0
+          for sig in $(find build/staging -name '*.jar.asc' -o -name '*.pom.asc'); do
+            out="$(gpg --batch --status-fd 1 --verify "$sig" "${sig%.asc}" 2>/dev/null)"
+            grep -q "VALIDSIG $want" <<<"$out" || { echo "::error::$sig is not signed by $want"; exit 1; }
+            n=$((n+1))
+          done
+          [ "$n" -gt 0 ] || { echo "::error::no signatures found"; exit 1; }
+          echo "Verified $n signatures by $want"
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: test-reports-${{ matrix.os }}
           path: "**/build/reports/tests/"
+
+  tor-live:
+    strategy:
+      matrix:
+        tor: [system, bundled]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Tor (Debian/Ubuntu package, BSD licence)
+        if: matrix.tor == 'system'
+        run: sudo apt-get update && sudo apt-get install -y tor
+      - name: Pair two devices over a real onion service
+        env:
+          LEASH_TOR_BINARY: ${{ matrix.tor == 'system' && '/usr/bin/tor' || 'bundled' }}
+        run: ./gradlew :leash-tor:test --stacktrace --rerun-tasks
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tor-live-reports-${{ matrix.tor }}
+          path: "leash-tor/build/reports/tests/"
+
+  tor-licences:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check licences of the Tor binary artifacts
+        run: python3 .github/scripts/check_tor_licences.py
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Fuzz every parser (50x the normal iterations, new seed each run)
+        env:
+          LEASH_FUZZ_SCALE: "50"
+          LEASH_FUZZ_SEED: ${{ github.run_id }}
+        run: ./gradlew :leash-core:test --tests "*FuzzTest*" :leash-tor:test --tests "*fuzz*" --rerun-tasks
