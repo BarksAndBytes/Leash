@@ -1,0 +1,83 @@
+# Publishes Leash to Maven Central when a v* tag is pushed.
+#
+# Secrets (created by the BarksAndBytes/signing repository):
+#   SIGNING_KEY, SIGNING_PASSWORD  - OpenPGP release-signing key (fingerprint in KEYS.md)
+# Secrets you add once the io.github.barksandbytes namespace is verified at central.sonatype.com:
+#   MAVEN_CENTRAL_USERNAME, MAVEN_CENTRAL_PASSWORD - a Central Portal user token
+# Without the Central token, the signed bundle is attached to the run so you can upload it by hand.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Version from tag
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          case "$GITHUB_REF_NAME" in v[0-9]*) ;; *) v="0.0.0-test" ;; esac
+          echo "LEASH_VERSION=$v" >> "$GITHUB_ENV"
+          echo "Publishing $v"
+
+      - name: Check the signing key
+        run: |
+          [ -n "$SIGNING_KEY" ] || { echo "::error::SIGNING_KEY secret is missing"; exit 1; }
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
+          printf '%s' "$SIGNING_KEY" | gpg --batch --import
+          fpr="$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')"
+          want="$(sed -n 's/^Fingerprint: *//p' KEYS.md | tr -d ' ')"
+          [ "$fpr" = "$want" ] || { echo "::error::SIGNING_KEY ($fpr) is not the key in KEYS.md ($want)"; exit 1; }
+
+      - name: Test, build and sign
+        run: ./gradlew check publishAllPublicationsToStagingRepository --stacktrace
+
+      - name: Make the Central bundle
+        run: |
+          cd build/staging
+          find . -name 'maven-metadata*' -delete
+          for f in $(find . -type f -name '*.jar' -o -type f -name '*.pom' -o -type f -name '*.module'); do
+            [ -f "$f.asc" ] || { echo "::error::$f is not signed"; exit 1; }
+          done
+          zip -qr "$GITHUB_WORKSPACE/leash-$LEASH_VERSION-bundle.zip" .
+          unzip -l "$GITHUB_WORKSPACE/leash-$LEASH_VERSION-bundle.zip" | tail -5
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leash-${{ env.LEASH_VERSION }}-bundle
+          path: leash-${{ env.LEASH_VERSION }}-bundle.zip
+
+      - name: Upload to Maven Central
+        env:
+          CENTRAL_USER: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          CENTRAL_PASS: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+        run: |
+          if [ -z "$CENTRAL_USER" ] || [ -z "$CENTRAL_PASS" ]; then
+            echo "::warning::No Central Portal token yet; the signed bundle is attached to this run for a manual upload."
+            exit 0
+          fi
+          token="$(printf '%s:%s' "$CENTRAL_USER" "$CENTRAL_PASS" | base64 -w0)"
+          echo "::add-mask::$token"
+          # USER_MANAGED: Central validates the bundle and waits for you to press Publish on central.sonatype.com.
+          curl --fail-with-body -sS -X POST \
+            -H "Authorization: Bearer $token" \
+            -F "bundle=@leash-$LEASH_VERSION-bundle.zip" \
+            "https://central.sonatype.com/api/v1/publisher/upload?name=leash-$LEASH_VERSION&publishingType=USER_MANAGED"
+          echo
+          echo "Uploaded. Review and publish it at https://central.sonatype.com/publishing/deployments" >> "$GITHUB_STEP_SUMMARY"

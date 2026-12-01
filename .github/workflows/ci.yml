@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   test:
+    env:
+      HAS_SIGNING_KEY: ${{ secrets.SIGNING_KEY != '' }}
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -23,6 +25,25 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Build and test
         run: ./gradlew check --stacktrace
+      - name: Check release signing (same steps as a release, nothing is published)
+        if: matrix.os == 'ubuntu-latest' && env.HAS_SIGNING_KEY == 'true'
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          LEASH_VERSION: 0.0.0-ci
+        run: |
+          ./gradlew publishAllPublicationsToStagingRepository --stacktrace
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
+          printf '%s' "$SIGNING_KEY" | gpg --batch --import 2>/dev/null
+          want="$(sed -n 's/^Fingerprint: *//p' KEYS.md | tr -d ' ')"
+          n=0
+          for sig in $(find build/staging -name '*.jar.asc' -o -name '*.pom.asc'); do
+            out="$(gpg --batch --status-fd 1 --verify "$sig" "${sig%.asc}" 2>/dev/null)"
+            grep -q "VALIDSIG $want" <<<"$out" || { echo "::error::$sig is not signed by $want"; exit 1; }
+            n=$((n+1))
+          done
+          [ "$n" -gt 0 ] || { echo "::error::no signatures found"; exit 1; }
+          echo "Verified $n signatures by $want"
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v4
