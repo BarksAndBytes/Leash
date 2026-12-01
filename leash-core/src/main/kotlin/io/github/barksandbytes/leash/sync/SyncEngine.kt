@@ -140,6 +140,12 @@ class SyncEngine(
     private val json = Json { ignoreUnknownKeys = false }
     private val b64 = Base64.getUrlEncoder().withoutPadding()
 
+    init {
+        // After a restart with a saved log, new changes must sort after this device's earlier ones;
+        // otherwise a reused clock value would make a new change look like one already seen.
+        store.versionVector()[myId]?.let(clock::observe)
+    }
+
     /** Tells the engine about a member-list change made in the app (a removal, a new device). */
     fun updateMembership(log: MembershipLog) {
         mergeMembership(log.entries)
