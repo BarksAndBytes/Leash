@@ -1,6 +1,5 @@
 package io.github.barksandbytes.leash.pairing
 
-import io.github.barksandbytes.leash.channel.ChannelException
 import io.github.barksandbytes.leash.channel.Link
 import io.github.barksandbytes.leash.channel.SecureChannel
 import io.github.barksandbytes.leash.channel.handshake
@@ -81,15 +80,21 @@ internal val wireJson = Json { ignoreUnknownKeys = false }
 
 internal fun SecureChannel.sendWire(m: Wire) = send(wireJson.encodeToString(Wire.serializer(), m).toByteArray())
 
-internal fun SecureChannel.receiveWire(): Wire = try {
-    wireJson.decodeFromString(Wire.serializer(), receive().decodeToString())
-} catch (e: ChannelException) {
-    throw e
-} catch (e: java.io.IOException) {
-    throw e
+/** Decodes a pairing message. Any parser failure (including the JSON library's own bugs) becomes a PairingException. */
+internal fun decodeWire(text: String): Wire = try {
+    wireJson.decodeFromString(Wire.serializer(), text)
 } catch (e: Exception) {
-    close()
     throw PairingException("Unreadable message from the other device")
+}
+
+internal fun SecureChannel.receiveWire(): Wire {
+    val bytes = receive()
+    return try {
+        decodeWire(bytes.decodeToString())
+    } catch (e: PairingException) {
+        close()
+        throw e
+    }
 }
 
 object Pairing {

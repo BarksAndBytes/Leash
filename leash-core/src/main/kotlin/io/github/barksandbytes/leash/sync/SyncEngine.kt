@@ -181,13 +181,7 @@ class SyncEngine(
 
     private fun SecureChannel.put(m: SyncWire) = send(json.encodeToString(SyncWire.serializer(), m).toByteArray())
 
-    private fun SecureChannel.take(): SyncWire = try {
-        json.decodeFromString(SyncWire.serializer(), receive().decodeToString())
-    } catch (e: java.io.IOException) {
-        throw e
-    } catch (e: Exception) {
-        throw SyncException("Unreadable sync message")
-    }
+    private fun SecureChannel.take(): SyncWire = decodeSyncWire(receive().decodeToString())
 
     private inline fun <reified T : SyncWire> SecureChannel.expect(): T =
         take() as? T ?: throw SyncException("Unexpected sync message")
@@ -355,6 +349,15 @@ class SyncEngine(
     }
 
     companion object {
+        private val wireJson = Json { ignoreUnknownKeys = false }
+
+        /** Any parser failure (including the JSON library's own bugs) becomes a SyncException. */
+        internal fun decodeSyncWire(text: String): SyncWire = try {
+            wireJson.decodeFromString(SyncWire.serializer(), text)
+        } catch (e: Exception) {
+            throw SyncException("Unreadable sync message")
+        }
+
         const val BATCH_SIZE = 500
         const val MAX_BATCHES = 2_000
         const val MAX_ID = 256

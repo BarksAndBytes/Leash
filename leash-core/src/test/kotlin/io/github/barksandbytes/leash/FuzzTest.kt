@@ -17,10 +17,13 @@ import io.github.barksandbytes.leash.pairing.PairingConfig
 import io.github.barksandbytes.leash.pairing.QrPayload
 import io.github.barksandbytes.leash.pairing.Wire
 import io.github.barksandbytes.leash.pairing.wireJson
+import io.github.barksandbytes.leash.pairing.decodeWire
+import io.github.barksandbytes.leash.pairing.PairingException
+import io.github.barksandbytes.leash.sync.SyncEngine
+import io.github.barksandbytes.leash.sync.SyncException
 import io.github.barksandbytes.leash.sync.Change
 import io.github.barksandbytes.leash.sync.Hlc
 import io.github.barksandbytes.leash.sync.SyncWire
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -78,8 +81,8 @@ class FuzzTest {
             Wire.Welcome(MembershipLog.found(a).entries.toList()),
             Wire.Reject("no"),
         ).map { wireJson.encodeToString(Wire.serializer(), it).toByteArray() }
-        Fuzz.run("wire", seeds, 20_000, setOf(SerializationException::class, IllegalArgumentException::class)) { input ->
-            wireJson.decodeFromString(Wire.serializer(), input.decodeToString())
+        Fuzz.run("wire", seeds, 20_000, setOf(PairingException::class)) { input ->
+            decodeWire(input.decodeToString())
         }
     }
 
@@ -92,8 +95,8 @@ class FuzzTest {
             SyncWire.Batch(listOf(change, change.copy(body = null)), last = true),
             SyncWire.Members(MembershipLog.found(a).entries.toList()),
         ).map { json.encodeToString(SyncWire.serializer(), it).toByteArray() }
-        Fuzz.run("syncwire", seeds, 20_000, setOf(SerializationException::class, IllegalArgumentException::class)) { input ->
-            json.decodeFromString(SyncWire.serializer(), input.decodeToString())
+        Fuzz.run("syncwire", seeds, 20_000, setOf(SyncException::class)) { input ->
+            SyncEngine.decodeSyncWire(input.decodeToString())
         }
     }
 
