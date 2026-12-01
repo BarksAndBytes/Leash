@@ -1,4 +1,9 @@
-# Publishes Leash to Maven Central when a v* tag is pushed.
+# Publishes a Leash release.
+#
+# Normal path, no computer needed: change VERSION (e.g. 0.1.0 -> 0.2.0) in a pull request and merge it.
+# When VERSION on main names a version with no published v<version> release yet, this tests, builds and
+# signs everything, creates the tag and GitHub release on that commit, and uploads to Maven Central.
+# Merges that don't change VERSION never release. Pushing a v* tag or publishing on the website also works.
 #
 # Secrets (created by the BarksAndBytes/signing repository):
 #   SIGNING_KEY, SIGNING_PASSWORD  - OpenPGP release-signing key (fingerprint in KEYS.md)
@@ -9,6 +14,8 @@ name: Release
 
 on:
   push:
+    branches: [main]
+    paths: [VERSION]
     tags: ["v*"]
   # Creating a release on GitHub's website (with a new v* tag) also runs this and fills in the files.
   release:
@@ -37,16 +44,30 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Version from tag
+      - name: Version
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
         run: |
-          tag="${{ github.event.release.tag_name || github.ref_name }}"
-          v="${tag#v}"
-          case "$tag" in v[0-9]*) ;; *) v="0.0.0-test" ;; esac
+          file_v="$(tr -d ' \r\n' < VERSION)"
+          echo "$file_v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::VERSION must look like 1.2.3, got '$file_v'"; exit 1; }
+          if [ -n "$EVENT_TAG" ]; then tag="$EVENT_TAG"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"
+          else tag="v$file_v"; fi
+          [ "${tag#v}" = "$file_v" ] || { echo "::error::Tag $tag doesn't match VERSION ($file_v). Update VERSION first."; exit 1; }
+          go=true
+          if [ "$GITHUB_REF_TYPE" = branch ] && [ -z "$EVENT_TAG" ] && \
+             gh release view "$tag" --json isDraft -q '.isDraft' 2>/dev/null | grep -qx false; then
+            echo "$tag is already released; nothing to do." >> "$GITHUB_STEP_SUMMARY"; go=false
+          fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
-          echo "LEASH_VERSION=$v" >> "$GITHUB_ENV"
-          echo "Publishing $v"
+          echo "LEASH_VERSION=$file_v" >> "$GITHUB_ENV"
+          echo "Publishing $file_v ($go)"
 
       - name: Check the signing key
+        if: steps.v.outputs.go == 'true'
         run: |
           [ -n "$SIGNING_KEY" ] || { echo "::error::SIGNING_KEY secret is missing"; exit 1; }
           export GNUPGHOME="$RUNNER_TEMP/gnupg"; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
@@ -56,9 +77,11 @@ jobs:
           [ "$fpr" = "$want" ] || { echo "::error::SIGNING_KEY ($fpr) is not the key in KEYS.md ($want)"; exit 1; }
 
       - name: Test, build and sign
+        if: steps.v.outputs.go == 'true'
         run: ./gradlew check publishAllPublicationsToStagingRepository --stacktrace
 
       - name: Make the Central bundle
+        if: steps.v.outputs.go == 'true'
         run: |
           cd build/staging
           find . -name 'maven-metadata*' -delete
@@ -69,11 +92,13 @@ jobs:
           unzip -l "$GITHUB_WORKSPACE/leash-$LEASH_VERSION-bundle.zip" | tail -5
 
       - uses: actions/upload-artifact@v4
+        if: steps.v.outputs.go == 'true'
         with:
           name: leash-${{ env.LEASH_VERSION }}-bundle
           path: leash-${{ env.LEASH_VERSION }}-bundle.zip
 
       - name: Upload to Maven Central
+        if: steps.v.outputs.go == 'true'
         env:
           CENTRAL_USER: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           CENTRAL_PASS: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
@@ -93,7 +118,7 @@ jobs:
           echo "Uploaded. Review and publish it at https://central.sonatype.com/publishing/deployments" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create or fill in the GitHub release
-        if: startsWith(env.RELEASE_TAG, 'v')
+        if: steps.v.outputs.go == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -113,5 +138,5 @@ jobs:
             gh release edit "$RELEASE_TAG" --title "Leash $LEASH_VERSION" --notes-file notes.md
           else
             gh release create "$RELEASE_TAG" "leash-$LEASH_VERSION-bundle.zip" KEYS.md \
-              --title "Leash $LEASH_VERSION" --notes-file notes.md --verify-tag
+              --title "Leash $LEASH_VERSION" --notes-file notes.md --target "$GITHUB_SHA"
           fi

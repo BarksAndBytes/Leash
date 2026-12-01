@@ -56,3 +56,7 @@ A new onion service can take a few minutes to become reachable; show its QR code
 
 - Persistent `ChangeStore` and `CommandLedger` (SQLite), Maven Central publishing, large-file transfer (phase 6).
 - Conflict resolution is whole-record last-writer-wins plus optional merge functions; the spec's per-field default is still to come.
+
+## Releasing
+
+Change the number in `VERSION` (for example `0.2.0` → `0.3.0`) in a pull request and merge it. CI tests and builds everything, then creates the `v<version>` tag and the GitHub release with the files attached. Merges that don't touch `VERSION` don't release, and a version that's already released is skipped. You can do the whole thing from GitHub's website or app.
