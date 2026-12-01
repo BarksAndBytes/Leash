@@ -136,7 +136,7 @@ object Pairing {
         show: ShowCheck = ShowCheck { _, _ -> },
         nowSeconds: Long = System.currentTimeMillis() / 1000,
     ): PairingResult {
-        if (code.isExpired(nowSeconds) || code.token.toHex() in spentTokens) {
+        if (code.isExpired(nowSeconds) || spentTokens.containsKey(code.token.toHex())) {
             link.close()
             throw PairingException("This pairing code has expired or was already used. Show a new one.")
         }
