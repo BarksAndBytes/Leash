@@ -10,7 +10,7 @@ plugins {
 allprojects {
     group = "io.github.barksandbytes"
     // Release builds set LEASH_VERSION from the git tag (v0.1.0 -> 0.1.0).
-    version = System.getenv("LEASH_VERSION") ?: "0.1.0-SNAPSHOT"
+    version = System.getenv("LEASH_VERSION") ?: (rootProject.file("VERSION").readText().trim() + "-SNAPSHOT")
 }
 
 subprojects {
