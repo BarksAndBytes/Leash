@@ -14,4 +14,4 @@ dependencyResolutionManagement {
     }
 }
 
-include(":leash-crypto", ":leash-core", ":leash-lan")
+include(":leash-crypto", ":leash-core", ":leash-lan", ":leash-tor")
