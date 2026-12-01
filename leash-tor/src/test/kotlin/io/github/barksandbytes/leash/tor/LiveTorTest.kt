@@ -28,7 +28,7 @@ class LiveTorTest {
     }
 
     private fun connectWithRetry(transport: TorTransport, onion: String): Link {
-        val deadline = System.currentTimeMillis() + 240_000
+        val deadline = System.currentTimeMillis() + 480_000
         while (true) {
             try {
                 return transport.connect(onion)
@@ -48,7 +48,8 @@ class LiveTorTest {
             val transport = TorTransport(tor)
             val (listener, service) = transport.listen()
 
-            val config = PairingConfig("tor.test")
+            // A new onion service can take a few minutes to become reachable, so the code stays valid longer.
+            val config = PairingConfig("tor.test", codeValidMinutes = 10)
             val pc = DeviceIdentity.generate("PC")
             val phone = DeviceIdentity.generate("Phone")
             val qr = Pairing.newCode(config, pc, PairMode.INVITE, emptyList(), 0, onion = service.address)
