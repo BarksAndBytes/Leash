@@ -70,7 +70,7 @@ class QrPayload(
             val mode = PairMode.entries.firstOrNull { it.code == p[3] } ?: throw IllegalArgumentException("Unknown mode")
             fun key(s: String, bytes: Int): ByteArray {
                 require(B64.matches(s)) { "Bad key encoding" }
-                return b64d.decode(s).also { require(it.size == bytes) { "Bad key length" } }
+                return decodeB64Strict(s).also { require(it.size == bytes) { "Bad key length" } }
             }
             return QrPayload(
                 appId = p[2],

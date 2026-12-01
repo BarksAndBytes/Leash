@@ -87,4 +87,42 @@ class TorUnitTest {
         val e = assertFailsWith<TorException> { Socks5.connect(port, "b".repeat(56) + ".onion", 4545) }
         assertTrue(e.message!!.contains("isn't reachable"))
     }
+
+    @Test
+    fun fuzzControlReplies() {
+        val seeds = listOf(
+            "650 EVENT x\r\n250-ServiceID=abc\r\n250-PrivateKey=ED25519-V3:AAAA==\r\n250 OK\r\n",
+            "250+config-text=\r\nSocksPort 0\r\n.\r\n250 OK\r\n",
+            "250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 TAG=done\r\n250 OK\r\n",
+        ).map { it.toByteArray() }
+        val rnd = kotlin.random.Random(7)
+        repeat(20_000 * (System.getenv("LEASH_FUZZ_SCALE")?.toIntOrNull() ?: 1)) {
+            var b = seeds[rnd.nextInt(seeds.size)].copyOf()
+            repeat(1 + rnd.nextInt(3)) {
+                b = when (rnd.nextInt(4)) {
+                    0 -> b.also { x -> x[rnd.nextInt(x.size)] = rnd.nextInt(256).toByte() }
+                    1 -> b.copyOf(rnd.nextInt(b.size + 1))
+                    2 -> { val i = rnd.nextInt(b.size + 1); b.copyOfRange(0, i) + rnd.nextBytes(rnd.nextInt(1, 9)) + b.copyOfRange(i, b.size) }
+                    else -> { val i = rnd.nextInt(b.size + 1); b.copyOfRange(0, i) + "\r\n.\r\n250".toByteArray() + b.copyOfRange(i, b.size) }
+                }
+                if (b.isEmpty()) b = byteArrayOf(0)
+            }
+            try {
+                val r = reply(String(b, Charsets.ISO_8859_1))
+                r.values()
+                r.values()["net/listeners/socks"]?.let { v -> runCatching { TorProcess.parseListener(v) } }
+            } catch (e: TorException) {
+                // expected for malformed input
+            }
+        }
+    }
+
+    @Test
+    fun bundledTorPathsMatchBriarArtifacts() {
+        assertEquals("x86_64/tor.exe", BundledTor.resourcePath("Windows 11", "amd64"))
+        assertEquals("aarch64/tor", BundledTor.resourcePath("Linux", "aarch64"))
+        assertEquals("armhf/tor", BundledTor.resourcePath("Linux", "arm"))
+        assertEquals("x86_64/tor", BundledTor.resourcePath("Linux", "amd64"))
+        assertNull(BundledTor.resourcePath("Mac OS X", "aarch64"))
+    }
 }

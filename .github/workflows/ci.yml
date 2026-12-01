@@ -31,6 +31,9 @@ jobs:
           path: "**/build/reports/tests/"
 
   tor-live:
+    strategy:
+      matrix:
+        tor: [system, bundled]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -41,16 +44,17 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
       - name: Install Tor (Debian/Ubuntu package, BSD licence)
+        if: matrix.tor == 'system'
         run: sudo apt-get update && sudo apt-get install -y tor
       - name: Pair two devices over a real onion service
         env:
-          LEASH_TOR_BINARY: /usr/bin/tor
+          LEASH_TOR_BINARY: ${{ matrix.tor == 'system' && '/usr/bin/tor' || 'bundled' }}
         run: ./gradlew :leash-tor:test --stacktrace -i
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: tor-live-reports
+          name: tor-live-reports-${{ matrix.tor }}
           path: "leash-tor/build/reports/tests/"
 
   tor-licences:
@@ -59,3 +63,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check licences of the Tor binary artifacts
         run: python3 .github/scripts/check_tor_licences.py
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Fuzz every parser (50x the normal iterations, new seed each run)
+        env:
+          LEASH_FUZZ_SCALE: "50"
+          LEASH_FUZZ_SEED: ${{ github.run_id }}
+        run: ./gradlew :leash-core:test --tests "*FuzzTest*" :leash-tor:test --tests "*fuzz*" --rerun-tasks

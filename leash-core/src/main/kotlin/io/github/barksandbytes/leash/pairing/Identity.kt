@@ -47,3 +47,13 @@ class DeviceInfo(val noisePublic: ByteArray, val signingPublic: ByteArray, val n
 
 internal val b64: Base64.Encoder = Base64.getUrlEncoder().withoutPadding()
 internal val b64d: Base64.Decoder = Base64.getUrlDecoder()
+
+/**
+ * Decodes URL-safe base64 and insists on the canonical encoding (no padding, no stray low bits),
+ * so the same bytes can't be written two ways. Throws [IllegalArgumentException] otherwise.
+ */
+fun decodeB64Strict(s: String): ByteArray {
+    val bytes = b64d.decode(s)
+    require(b64.encodeToString(bytes) == s) { "Non-canonical base64" }
+    return bytes
+}

@@ -61,7 +61,7 @@ data class MemberEntry(
 }
 
 private fun enc(b: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(b)
-private fun dec(s: String): ByteArray = Base64.getUrlDecoder().decode(s)
+private fun dec(s: String): ByteArray = io.github.barksandbytes.leash.pairing.decodeB64Strict(s)
 
 /**
  * A sync group's member list, kept as a set of signed entries that any member can merge in any order.

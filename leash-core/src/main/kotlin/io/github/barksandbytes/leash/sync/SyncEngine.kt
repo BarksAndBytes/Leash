@@ -232,7 +232,7 @@ class SyncEngine(
         for (c in commands) {
             val ok = c.from == peer.id && c.to == myId &&
                 c.timeMillis in (t - COMMAND_MAX_AGE_MS)..(t + COMMAND_MAX_AGE_MS) &&
-                runCatching { Ed25519.verify(peer.signingPublic, c.signedBytes(), Base64.getUrlDecoder().decode(c.signature)) }.getOrDefault(false)
+                runCatching { Ed25519.verify(peer.signingPublic, c.signedBytes(), io.github.barksandbytes.leash.pairing.decodeB64Strict(c.signature)) }.getOrDefault(false)
             val fresh = synchronized(seenCommands) { seenCommands.putIfAbsent(c.commandId, t) == null }
             results[c.commandId] = when {
                 !ok -> "rejected"
@@ -253,7 +253,7 @@ class SyncEngine(
             val author = membersById[c.origin]
             val valid = t != null && author != null && mayWrite(t, c.origin) && c.hlc.node == c.origin &&
                 c.id.length in 1..256 &&
-                runCatching { Ed25519.verify(author.signingPublic, c.signedBytes(), Base64.getUrlDecoder().decode(c.signature)) }.getOrDefault(false)
+                runCatching { Ed25519.verify(author.signingPublic, c.signedBytes(), io.github.barksandbytes.leash.pairing.decodeB64Strict(c.signature)) }.getOrDefault(false)
             if (!valid) {
                 rejected++
                 continue

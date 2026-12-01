@@ -180,8 +180,8 @@ object Pairing {
                 ),
             )
             val hello = channel.receiveWire() as? Wire.Hello ?: throw PairingException("Unexpected message")
-            val peerSigning = runCatching { b64d.decode(hello.signing) }.getOrNull() ?: throw PairingException("Bad key from the other device")
-            val peerBinding = runCatching { b64d.decode(hello.binding) }.getOrNull() ?: throw PairingException("Bad proof from the other device")
+            val peerSigning = runCatching { decodeB64Strict(hello.signing) }.getOrNull() ?: throw PairingException("Bad key from the other device")
+            val peerBinding = runCatching { decodeB64Strict(hello.binding) }.getOrNull() ?: throw PairingException("Bad proof from the other device")
             if (!Ed25519.verify(peerSigning, BIND_PREFIX + hh, peerBinding)) throw PairingException("The other device's keys don't match")
             if (!isHost && !constantTimeEquals(peerSigning, code.signingPublic)) throw PairingException("Connected to the wrong device")
             val peer = runCatching { DeviceInfo(remoteStatic, peerSigning, hello.name) }.getOrNull() ?: throw PairingException("Bad device name")

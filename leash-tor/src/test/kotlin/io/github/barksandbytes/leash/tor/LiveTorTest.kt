@@ -22,7 +22,10 @@ import kotlin.test.assertTrue
  * (CI's "tor-live" job installs Debian's tor package).
  */
 class LiveTorTest {
-    private val binary = File(System.getProperty("leash.tor.binary"))
+    private fun binary(work: File): File {
+        val setting = System.getProperty("leash.tor.binary")
+        return if (setting == "bundled") BundledTor.extract(File(work, "bin")) ?: error("No bundled Tor for this platform") else File(setting)
+    }
 
     private fun connectWithRetry(transport: TorTransport, onion: String): Link {
         val deadline = System.currentTimeMillis() + 240_000
@@ -40,7 +43,7 @@ class LiveTorTest {
     @Test
     fun pairOverOnionAndKeepAddress() {
         val dir = Files.createTempDirectory("leash-tor").toFile()
-        TorProcess.start(binary, File(dir, "tor")).use { tor ->
+        TorProcess.start(binary(dir), File(dir, "tor")).use { tor ->
             tor.awaitBootstrap(180_000)
             val transport = TorTransport(tor)
             val (listener, service) = transport.listen()
