@@ -18,6 +18,11 @@ on:
 permissions:
   contents: write
 
+# A website release also creates the tag, so both events can fire; run them one after the other.
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
