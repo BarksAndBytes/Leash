@@ -20,8 +20,10 @@ class LanPairingTest {
     @Test
     fun privateRanges() {
         fun ip(s: String) = InetAddress.getByName(s)
-        listOf("10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.0.10", "100.100.1.1").forEach { assertTrue(LanNetwork.isPrivate(ip(it)), it) }
-        listOf("8.8.8.8", "172.32.0.1", "192.169.0.1", "100.128.0.1", "127.0.0.1").forEach { assertFalse(LanNetwork.isPrivate(ip(it)), it) }
+        listOf("10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.0.10").forEach { assertTrue(LanNetwork.isPrivate(ip(it)), it) }
+        listOf("8.8.8.8", "172.32.0.1", "192.169.0.1", "100.100.1.1", "127.0.0.1").forEach { assertFalse(LanNetwork.isPrivate(ip(it)), it) }
+        assertTrue(LanNetwork.isPrivate(ip("100.100.1.1"), allowCgnat = true))
+        assertFalse(LanNetwork.isPrivate(ip("100.128.0.1"), allowCgnat = true))
     }
 
     @Test

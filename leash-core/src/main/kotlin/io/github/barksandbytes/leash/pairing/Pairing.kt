@@ -7,6 +7,7 @@ import io.github.barksandbytes.leash.channel.handshake
 import io.github.barksandbytes.leash.crypto.Ed25519
 import io.github.barksandbytes.leash.crypto.Rng
 import io.github.barksandbytes.leash.crypto.constantTimeEquals
+import io.github.barksandbytes.leash.crypto.toHex
 import io.github.barksandbytes.leash.membership.MemberEntry
 import io.github.barksandbytes.leash.membership.MembershipException
 import io.github.barksandbytes.leash.membership.MembershipLog
@@ -15,6 +16,7 @@ import io.github.barksandbytes.leash.noise.HandshakeState
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
 
 /** Per-app pairing settings, chosen when the app is built. */
 data class PairingConfig(
@@ -30,12 +32,15 @@ data class PairingConfig(
 
 class PairingException(message: String) : Exception(message)
 
-/** The member user decides whether [checkText] matches the other screen. Return true to accept. */
+/**
+ * Asks this device's user whether [checkText] matches the other screen. Return true to accept.
+ * Both devices ask: the new device before it sends its key proof, the member before it adds the device.
+ */
 fun interface ConfirmCheck {
     fun confirm(checkText: String, peer: DeviceInfo): Boolean
 }
 
-/** The new device shows [checkText] so the member can compare it. */
+/** Optional notice to show [checkText] early, while the other device's user is comparing. */
 fun interface ShowCheck {
     fun show(checkText: String, peer: DeviceInfo)
 }
@@ -53,6 +58,11 @@ internal sealed interface Wire {
     @Serializable
     @SerialName("hello")
     data class Hello(val name: String, val signing: String, val groupId: String? = null, val binding: String) : Wire
+
+    /** The new device's signed agreement to join the member's group (see MembershipLog.bindingProof). */
+    @Serializable
+    @SerialName("proof")
+    data class Proof(val proof: String) : Wire
 
     @Serializable
     @SerialName("welcome")
@@ -85,6 +95,9 @@ internal fun SecureChannel.receiveWire(): Wire = try {
 object Pairing {
     private val BIND_PREFIX = "leash/bind/v1".toByteArray()
 
+    /** Tokens already used by [host], kept until they expire, so each QR code pairs at most once. */
+    private val spentTokens = ConcurrentHashMap<String, Long>()
+
     /** Makes a fresh QR code for this device. Show [QrPayload.encode] as a QR image. */
     fun newCode(
         config: PairingConfig,
@@ -109,7 +122,8 @@ object Pairing {
     private fun prologue(code: QrPayload) = "leash/1/pair/${code.appId}/${code.mode.code}".toByteArray()
 
     /**
-     * Runs on the device that showed [code], once a scanner has connected over [link].
+     * Runs on the device that showed [code], once a scanner has connected over [link]. Each code pairs
+     * once: a second connection that completes the handshake with the same code is refused.
      * [membership] is this device's group, or null if it has none yet.
      */
     fun host(
@@ -119,16 +133,16 @@ object Pairing {
         identity: DeviceIdentity,
         membership: MembershipLog?,
         confirm: ConfirmCheck,
-        show: ShowCheck,
+        show: ShowCheck = ShowCheck { _, _ -> },
         nowSeconds: Long = System.currentTimeMillis() / 1000,
     ): PairingResult {
-        if (code.isExpired(nowSeconds)) {
+        if (code.isExpired(nowSeconds) || code.token.toHex() in spentTokens) {
             link.close()
-            throw PairingException("This pairing code has expired. Show a new one.")
+            throw PairingException("This pairing code has expired or was already used. Show a new one.")
         }
         require(code.noisePublic.contentEquals(identity.noise.publicKey)) { "Code was not made by this device" }
         val state = HandshakeState(HandshakePattern.XX_PSK3, initiator = false, prologue = prologue(code), localStatic = identity.noise, psk = code.psk)
-        return finish(link, state, code, config, identity, membership, confirm, show, isHost = true)
+        return finish(link, state, code, config, identity, membership, confirm, show, isHost = true, nowSeconds)
     }
 
     /** Runs on the device that scanned [code], after connecting [link] to one of its addresses. */
@@ -139,13 +153,13 @@ object Pairing {
         identity: DeviceIdentity,
         membership: MembershipLog?,
         confirm: ConfirmCheck,
-        show: ShowCheck,
+        show: ShowCheck = ShowCheck { _, _ -> },
         nowSeconds: Long = System.currentTimeMillis() / 1000,
     ): PairingResult {
         if (code.appId != config.appId) throw PairingException("That code is for a different app")
         if (code.isExpired(nowSeconds)) throw PairingException("This pairing code has expired. Ask for a new one.")
         val state = HandshakeState(HandshakePattern.XX_PSK3, initiator = true, prologue = prologue(code), localStatic = identity.noise, psk = code.psk)
-        return finish(link, state, code, config, identity, membership, confirm, show, isHost = false)
+        return finish(link, state, code, config, identity, membership, confirm, show, isHost = false, nowSeconds)
     }
 
     private fun finish(
@@ -158,15 +172,31 @@ object Pairing {
         confirm: ConfirmCheck,
         show: ShowCheck,
         isHost: Boolean,
+        nowSeconds: Long,
     ): PairingResult {
-        try {
+        val payloads = try {
             handshake(link, state)
         } catch (e: Exception) {
             link.close()
             throw PairingException("Couldn't connect securely. The code may be wrong or expired.")
         }
+        if (payloads.values.any { it.isNotEmpty() }) {
+            link.close()
+            throw PairingException("Unexpected data in the handshake")
+        }
+        if (isHost) {
+            // Spend the token now that someone has proved they know it.
+            spentTokens.entries.removeIf { it.value < nowSeconds }
+            if (spentTokens.putIfAbsent(code.token.toHex(), code.expiresAtSeconds) != null) {
+                link.close()
+                throw PairingException("This pairing code was already used. Show a new one.")
+            }
+        }
         val hh = state.handshakeHash!!
         val remoteStatic = state.remoteStatic!!
+        // The check comes from the hash after message 2: the scanner committed to its key in message 1
+        // and can't grind the result afterwards.
+        val checkHash = state.transcriptHash(1)!!
         val channel = SecureChannel(link, state.transport!!, hh, remoteStatic)
         try {
             if (!isHost && !constantTimeEquals(remoteStatic, code.noisePublic)) throw PairingException("Connected to the wrong device")
@@ -191,11 +221,12 @@ object Pairing {
                 PairMode.INVITE, PairMode.JOIN -> {
                     // INVITE: the host is the member. JOIN: the scanner is the member.
                     val iAmMember = (code.mode == PairMode.INVITE) == isHost
-                    val checkText = CheckPhrase.from(hh, config.checkStyle)
+                    val checkText = CheckPhrase.from(checkHash, config.checkStyle)
+                    if (checkText != null) show.show(checkText, peer)
                     if (iAmMember) {
                         addPeer(channel, membership, identity, peer, checkText, confirm)
                     } else {
-                        joinGroup(channel, membership, identity, peer, checkText, show)
+                        joinGroup(channel, membership, identity, peer, hello, checkText, confirm)
                     }
                 }
             }
@@ -222,6 +253,12 @@ object Pairing {
             channel.sendWire(Wire.Reject("The other device isn't in a group yet"))
             throw PairingException("This device isn't in a group yet")
         }
+        // The new device confirms first and then sends its key proof.
+        val proof = when (val m = channel.receiveWire()) {
+            is Wire.Proof -> runCatching { decodeB64Strict(m.proof) }.getOrNull() ?: throw PairingException("Bad proof from the other device")
+            is Wire.Reject -> throw PairingException("The other device declined: ${m.reason}")
+            else -> throw PairingException("Unexpected message")
+        }
         if (membership.isMember(peer.noisePublic)) {
             channel.sendWire(Wire.Welcome(membership.entries.toList()))
             return membership
@@ -230,7 +267,7 @@ object Pairing {
             channel.sendWire(Wire.Reject("The check didn't match"))
             throw PairingException("Pairing cancelled: the check didn't match")
         }
-        val updated = membership.add(identity, peer)
+        val updated = membership.add(identity, peer, proof)
         channel.sendWire(Wire.Welcome(updated.entries.toList()))
         return updated
     }
@@ -240,14 +277,29 @@ object Pairing {
         membership: MembershipLog?,
         identity: DeviceIdentity,
         peer: DeviceInfo,
+        hello: Wire.Hello,
         checkText: String?,
-        show: ShowCheck,
+        confirm: ConfirmCheck,
     ): MembershipLog {
-        if (checkText != null) show.show(checkText, peer)
+        val groupId = hello.groupId ?: run {
+            channel.sendWire(Wire.Reject("Not in a group"))
+            throw PairingException("The other device isn't in a group yet")
+        }
+        if (membership != null && membership.groupId != groupId) {
+            channel.sendWire(Wire.Reject("Already in a different group"))
+            throw PairingException("This device already belongs to a different group")
+        }
+        // The new device's user must confirm too, so a stranger who photographed the code can't pull
+        // this device into their own group.
+        if (checkText != null && !confirm.confirm(checkText, peer)) {
+            channel.sendWire(Wire.Reject("The check didn't match"))
+            throw PairingException("Pairing cancelled: the check didn't match")
+        }
+        channel.sendWire(Wire.Proof(b64.encodeToString(MembershipLog.bindingProof(identity, groupId))))
         return when (val reply = channel.receiveWire()) {
             is Wire.Welcome -> {
                 val log = MembershipLog.of(reply.entries)
-                if (membership != null && membership.groupId != log.groupId) throw PairingException("This device already belongs to a different group")
+                if (log.groupId != groupId) throw PairingException("The other device sent a different group")
                 val merged = membership?.merge(log.entries) ?: log
                 if (!merged.isMember(identity.noise.publicKey)) throw PairingException("The other device didn't add this one")
                 if (!merged.isMember(peer.noisePublic)) throw PairingException("The other device isn't a member of the group")
@@ -285,7 +337,7 @@ object MemberSession {
 
     fun open(link: Link, appId: String, identity: DeviceIdentity, membership: MembershipLog, initiator: Boolean): Pair<SecureChannel, DeviceInfo> {
         val state = HandshakeState(HandshakePattern.XX, initiator, prologue(appId, membership.groupId), identity.noise)
-        try {
+        val payloads = try {
             handshake(link, state)
         } catch (e: Exception) {
             link.close()
@@ -293,7 +345,7 @@ object MemberSession {
         }
         val remote = state.remoteStatic!!
         val peer = membership.memberByNoiseKey(remote)
-        if (peer == null || constantTimeEquals(remote, identity.noise.publicKey)) {
+        if (peer == null || constantTimeEquals(remote, identity.noise.publicKey) || payloads.values.any { it.isNotEmpty() }) {
             link.close()
             throw PairingException("Connection from a device that isn't in the group")
         }

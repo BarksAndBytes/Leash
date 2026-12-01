@@ -60,7 +60,7 @@ class FuzzTest {
 
     @Test
     fun membershipJson() {
-        val log = MembershipLog.found(a).add(a, b.info, 5).rename(b, b.info, "Bee", 6)
+        val log = MembershipLog.found(a).addDevice(a, b, 5).rename(b, b.info, "Bee", 6)
         val other = MembershipLog.found(b)
         val seeds = listOf(log.toJson().toByteArray(), other.toJson().toByteArray())
         val known = log.entries + other.entries

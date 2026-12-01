@@ -5,10 +5,10 @@ sealed interface CheckStyle {
     /** Four words from a 256-word list (32 bits). Same words and order as Project-planner. */
     data object Words : CheckStyle
 
-    /** A decimal number of [digits] digits (4-9). */
+    /** A decimal number of [digits] digits (6-9). */
     data class Number(val digits: Int = 6) : CheckStyle {
         init {
-            require(digits in 4..9) { "Check number must have 4-9 digits" }
+            require(digits in 6..9) { "Check number must have 6-9 digits" }
         }
     }
 

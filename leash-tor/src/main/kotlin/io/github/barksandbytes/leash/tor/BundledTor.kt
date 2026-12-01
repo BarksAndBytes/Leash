@@ -1,6 +1,9 @@
 package io.github.barksandbytes.leash.tor
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 
 /**
  * Finds a Tor executable packaged on the classpath by Briar's binary artifacts (BSD-3-clause, checked in CI):
@@ -22,25 +25,30 @@ object BundledTor {
     }
 
     /**
-     * Copies the packaged binary into [dir] (once per version) and returns it, or null when the
-     * artifact for this platform is not on the classpath.
+     * Copies the packaged binary into [dir] and returns it, or null when the artifact for this platform is
+     * not on the classpath. The copy is checked against the packaged bytes on every call, so a binary
+     * swapped on disk is replaced before Tor starts. [dir] is made private to this user.
      */
     fun extract(dir: File): File? {
         val path = resourcePath() ?: return null
-        val url = BundledTor::class.java.classLoader.getResource(path) ?: return null
-        dir.mkdirs()
+        val loader = BundledTor::class.java.classLoader
+        val expected = loader.getResourceAsStream(path)?.use { sha256(it.readBytes()) } ?: return null
+        OwnerOnly.directory(dir)
         val target = File(dir, path.substringAfter('/'))
-        val stamp = File(dir, "tor.source")
-        val source = url.toString()
-        if (!target.isFile || !stamp.isFile || stamp.readText() != source) {
-            val tmp = File(dir, target.name + ".tmp")
-            url.openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
-            tmp.setExecutable(true, true)
-            target.delete()
-            if (!tmp.renameTo(target)) throw TorException("Couldn't install the Tor binary")
-            stamp.writeText(source)
+        val current = if (target.isFile && !Files.isSymbolicLink(target.toPath())) sha256(target.readBytes()) else null
+        if (current == null || !MessageDigest.isEqual(current, expected)) {
+            val tmp = Files.createTempFile(dir.toPath(), "tor", ".tmp")
+            try {
+                loader.getResourceAsStream(path)!!.use { input -> Files.newOutputStream(tmp).use { input.copyTo(it) } }
+                if (!MessageDigest.isEqual(sha256(Files.readAllBytes(tmp)), expected)) throw TorException("Tor binary changed while copying")
+                Files.move(tmp, target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } finally {
+                Files.deleteIfExists(tmp)
+            }
         }
         target.setExecutable(true, true)
         return target
     }
+
+    private fun sha256(b: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(b)
 }

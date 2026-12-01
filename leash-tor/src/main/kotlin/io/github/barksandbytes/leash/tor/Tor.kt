@@ -52,8 +52,7 @@ class TorProcess private constructor(
          */
         fun start(binary: File, dataDir: File, startTimeoutMs: Long = 30_000): TorProcess {
             require(binary.isFile) { "Tor binary not found: $binary" }
-            dataDir.mkdirs()
-            restrictToOwner(dataDir)
+            OwnerOnly.directory(dataDir)
             val portFile = File(dataDir, "control-port.txt").apply { delete() }
             val cookieFile = File(dataDir, "control-auth-cookie")
             val torrc = File(dataDir, "torrc").apply { writeText("") }
@@ -113,12 +112,6 @@ class TorProcess private constructor(
         fun parseListener(value: String): Int {
             val m = Regex("^\"?127\\.0\\.0\\.1:(\\d{1,5})\"?").find(value.trim()) ?: throw TorException("Tor has no local SOCKS port")
             return m.groupValues[1].toInt()
-        }
-
-        private fun restrictToOwner(dir: File) {
-            dir.setReadable(false, false); dir.setReadable(true, true)
-            dir.setWritable(false, false); dir.setWritable(true, true)
-            dir.setExecutable(false, false); dir.setExecutable(true, true)
         }
     }
 }

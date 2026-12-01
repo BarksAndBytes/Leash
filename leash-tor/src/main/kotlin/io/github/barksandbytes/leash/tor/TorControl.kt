@@ -38,9 +38,31 @@ class TorController private constructor(private val socket: Socket) : Closeable 
         return readReply(reader)
     }
 
+    /**
+     * SAFECOOKIE authentication: proves knowledge of the cookie without sending it, and checks that the
+     * listener on the port is the Tor that wrote the cookie (another app could have taken the port).
+     */
     fun authenticate(cookie: ByteArray) {
-        val reply = command("AUTHENTICATE " + cookie.joinToString("") { "%02X".format(it) })
+        require(cookie.size == 32) { "Tor cookie must be 32 bytes" }
+        val clientNonce = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        val challenge = command("AUTHCHALLENGE SAFECOOKIE ${hex(clientNonce)}")
+        if (!challenge.ok) throw TorException("Tor refused the auth challenge")
+        val m = Regex("SERVERHASH=([0-9A-Fa-f]{64}) SERVERNONCE=([0-9A-Fa-f]{64})").find(challenge.lines.joinToString(" "))
+            ?: throw TorException("Malformed auth challenge reply")
+        val serverHash = unhex(m.groupValues[1])
+        val serverNonce = unhex(m.groupValues[2])
+        val expected = hmac(SERVER_KEY, cookie + clientNonce + serverNonce)
+        if (!java.security.MessageDigest.isEqual(expected, serverHash)) throw TorException("The control port isn't the Tor this app started")
+        val reply = command("AUTHENTICATE " + hex(hmac(CLIENT_KEY, cookie + clientNonce + serverNonce)))
         if (!reply.ok) throw TorException("Tor refused authentication: ${reply.lines.firstOrNull()}")
+    }
+
+    private fun hex(b: ByteArray) = b.joinToString("") { "%02X".format(it) }
+    private fun unhex(s: String) = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    private fun hmac(key: String, data: ByteArray): ByteArray {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(key.toByteArray(Charsets.US_ASCII), "HmacSHA256"))
+        return mac.doFinal(data)
     }
 
     /** Tor exits when this control connection closes, so a crashed app never leaves Tor running. */
@@ -61,6 +83,8 @@ class TorController private constructor(private val socket: Socket) : Closeable 
     override fun close() = socket.close()
 
     companion object {
+        private const val SERVER_KEY = "Tor safe cookie authentication server-to-controller hash"
+        private const val CLIENT_KEY = "Tor safe cookie authentication controller-to-server hash"
         const val MAX_REPLY_LINES = 10_000
         const val MAX_LINE = 64 * 1024
 

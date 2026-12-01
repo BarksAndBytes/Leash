@@ -33,22 +33,25 @@ class SocketLink(private val socket: Socket) : Link {
 }
 
 object LanNetwork {
-    /** Private ranges Leash will talk to: 10/8, 172.16/12, 192.168/16, and 100.64/10 (Tailscale, carrier NAT). */
-    fun isPrivate(address: InetAddress): Boolean {
+    /**
+     * Private ranges Leash will talk to: 10/8, 172.16/12, 192.168/16. With [allowCgnat], also 100.64/10, which
+     * Tailscale uses; it is off by default because some mobile carriers put other subscribers in that range.
+     */
+    fun isPrivate(address: InetAddress, allowCgnat: Boolean = false): Boolean {
         if (address !is Inet4Address) return false
         val b = address.address.map { it.toInt() and 0xff }
         return b[0] == 10 ||
             (b[0] == 172 && b[1] in 16..31) ||
             (b[0] == 192 && b[1] == 168) ||
-            (b[0] == 100 && b[1] in 64..127)
+            (allowCgnat && b[0] == 100 && b[1] in 64..127)
     }
 
     /** This device's private IPv4 addresses, for the QR code. */
-    fun localAddresses(): List<String> = try {
+    fun localAddresses(allowCgnat: Boolean = false): List<String> = try {
         NetworkInterface.getNetworkInterfaces().toList()
             .filter { runCatching { it.isUp && !it.isLoopback && !it.isVirtual }.getOrDefault(false) }
             .flatMap { it.inetAddresses.toList() }
-            .filter { isPrivate(it) }
+            .filter { isPrivate(it, allowCgnat) }
             .mapNotNull { it.hostAddress }
             .distinct()
             .sortedBy { if (it.startsWith("192.168.")) 0 else if (it.startsWith("10.")) 1 else 2 }
@@ -61,7 +64,7 @@ object LanNetwork {
  * Listens for Leash connections on the local network. Connections from public addresses are closed
  * immediately. [allowLoopback] is for tests and same-machine tools only.
  */
-class LanListener(port: Int = 0, private val allowLoopback: Boolean = false) : Closeable {
+class LanListener(port: Int = 0, private val allowLoopback: Boolean = false, private val allowCgnat: Boolean = false) : Closeable {
     private val server = ServerSocket().apply {
         reuseAddress = true
         bind(InetSocketAddress(port))
@@ -84,7 +87,7 @@ class LanListener(port: Int = 0, private val allowLoopback: Boolean = false) : C
         }
     }
 
-    private fun isPrivate(a: InetAddress) = LanNetwork.isPrivate(a)
+    private fun isPrivate(a: InetAddress) = LanNetwork.isPrivate(a, allowCgnat)
 
     override fun close() = server.close()
 }
@@ -94,11 +97,11 @@ object LanConnector {
      * Connects to the first reachable address, trying them in order. Refuses public addresses, so a
      * tampered QR code can't make this device connect to the internet.
      */
-    fun connect(addresses: List<String>, port: Int, timeoutMs: Int = 3_000, allowLoopback: Boolean = false): Link {
+    fun connect(addresses: List<String>, port: Int, timeoutMs: Int = 3_000, allowLoopback: Boolean = false, allowCgnat: Boolean = false): Link {
         var last: IOException? = null
         for (host in addresses) {
             val addr = runCatching { InetAddress.getByName(host) }.getOrNull() ?: continue
-            if (!LanNetwork.isPrivate(addr) && !(allowLoopback && addr.isLoopbackAddress)) continue
+            if (!LanNetwork.isPrivate(addr, allowCgnat) && !(allowLoopback && addr.isLoopbackAddress)) continue
             val socket = Socket()
             try {
                 socket.connect(InetSocketAddress(addr, port), timeoutMs)

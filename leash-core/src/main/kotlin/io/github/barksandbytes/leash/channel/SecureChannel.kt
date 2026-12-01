@@ -90,9 +90,13 @@ class SecureChannel(
     private val sendLock = Any()
     private val receiveLock = Any()
 
+    @Volatile
+    private var closed = false
+
     val peerLabel: String get() = link.peerLabel
 
     fun send(message: ByteArray) = synchronized(sendLock) {
+        if (closed) throw ChannelClosedException()
         val chunk = MAX_NOISE_MESSAGE - ChaChaPoly.TAG_BYTES - 1
         var offset = 0
         do {
@@ -101,13 +105,19 @@ class SecureChannel(
             val plain = ByteArray(1 + end - offset)
             plain[0] = if (last) 1 else 0
             System.arraycopy(message, offset, plain, 1, end - offset)
-            Frames.write(link.output, send.encryptWithAd(ByteArray(0), plain))
+            val frame = try {
+                send.encryptWithAd(ByteArray(0), plain)
+            } catch (e: NoiseException) {
+                throw ChannelClosedException()
+            }
+            Frames.write(link.output, frame)
             if (++sentFrames % REKEY_INTERVAL == 0L) send.rekey()
             offset = end
         } while (!last)
     }
 
     fun receive(): ByteArray = synchronized(receiveLock) {
+        if (closed) throw ChannelClosedException()
         val out = java.io.ByteArrayOutputStream()
         while (true) {
             val plain = try {
@@ -115,6 +125,8 @@ class SecureChannel(
             } catch (e: AuthenticationException) {
                 close()
                 throw ChannelException("Frame failed authentication")
+            } catch (e: NoiseException) {
+                throw ChannelClosedException()
             }
             if (++receivedFrames % REKEY_INTERVAL == 0L) receive.rekey()
             if (plain.isEmpty() || plain[0] > 1) {
@@ -132,10 +144,15 @@ class SecureChannel(
         error("unreachable")
     }
 
+    /**
+     * Closes the connection first, then wipes each key while holding that direction's lock, so a send or
+     * receive running on another thread can never use a half-wiped key.
+     */
     override fun close() {
-        send.destroy()
-        receive.destroy()
+        closed = true
         runCatching { link.close() }
+        synchronized(sendLock) { send.destroy() }
+        synchronized(receiveLock) { receive.destroy() }
     }
 
     companion object {
