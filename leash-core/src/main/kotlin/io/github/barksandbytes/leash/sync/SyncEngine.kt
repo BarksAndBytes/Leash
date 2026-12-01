@@ -13,9 +13,10 @@ import io.github.barksandbytes.leash.pairing.decodeB64Strict
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import java.util.Base64
 
-/** Where Leash keeps its change log. [MemoryChangeStore] for tests; apps persist it (SQLite) when they adopt Leash. */
+/** Where Leash keeps its change log: [MemoryChangeStore] for tests, [FileChangeStore] to keep it on disk. */
 interface ChangeStore {
     fun has(origin: String, hlc: Hlc): Boolean
     fun current(type: String, id: String): Change?
@@ -27,6 +28,8 @@ interface ChangeStore {
     fun since(vector: Map<String, Hlc>): List<Change>
     /** Drops deleted records whose tombstone is older than [beforeMillis] (spec: 90 days). */
     fun pruneTombstones(beforeMillis: Long)
+    /** Makes everything accepted so far durable. The engine calls it after each local change and each batch. */
+    fun commit() {}
 }
 
 class MemoryChangeStore : ChangeStore {
@@ -54,6 +57,12 @@ class MemoryChangeStore : ChangeStore {
         log.removeAll { (it.type to it.id) in dead }
         dead.forEach { currents.remove(it) }
     }
+
+    /** Every logged change in order, with whether it is its record's current version. */
+    @Synchronized internal fun snapshot(): List<Pair<Change, Boolean>> =
+        log.map { it to (currents[it.type to it.id] === it) }
+
+    @Synchronized internal fun size(): Int = log.size
 }
 
 /**
@@ -150,11 +159,38 @@ class SyncEngine(
         if (!mayWrite(t, myId)) throw IllegalStateException("This device may not change $type records")
         require(id.length in 1..MAX_ID) { "Record IDs are 1-$MAX_ID characters" }
         require(body == null || body.length <= MAX_BODY) { "Record body too large" }
+        require(!t.fieldMerge || body == null) { "Use recordFields for per-field type $type (record(type, id, null) deletes)" }
         return synchronized(lock) {
             // Make sure the new version sorts after whatever this device currently holds.
             store.current(type, id)?.let { clock.observe(it.hlc) }
             val c = Change.create(appId, type, id, body, clock.tick(), identity)
             store.accept(c, isCurrent = true)
+            store.commit()
+            c
+        }
+    }
+
+    /**
+     * Logs a change to some fields of a per-field record (creating it if new). Returns the signed
+     * change; its body is the whole record ([FieldRecord.values] reads it). A deleted record stays
+     * deleted, so editing one throws.
+     */
+    fun recordFields(type: String, id: String, fields: Map<String, JsonElement>): Change {
+        val t = types[type] ?: throw IllegalArgumentException("Unknown record type $type")
+        require(t.fieldMerge) { "$type is not a per-field type" }
+        if (!mayWrite(t, myId)) throw IllegalStateException("This device may not change $type records")
+        require(id.length in 1..MAX_ID) { "Record IDs are 1-$MAX_ID characters" }
+        require(fields.isNotEmpty()) { "No fields to change" }
+        return synchronized(lock) {
+            val cur = store.current(type, id)
+            if (cur != null && cur.isDelete) throw IllegalStateException("$type $id was deleted")
+            cur?.let { clock.observe(it.hlc) }
+            val hlc = clock.tick()
+            val body = FieldRecord.update(cur?.body, fields, hlc)
+            require(body.length <= MAX_BODY) { "Record body too large" }
+            val c = Change.create(appId, type, id, body, hlc, identity)
+            store.accept(c, isCurrent = true)
+            store.commit()
             c
         }
     }
@@ -310,6 +346,7 @@ class SyncEngine(
                 c.hlc.wallMillis <= t0 + HlcClock.MAX_DRIFT_MS &&
                 c.id.length in 1..MAX_ID && (c.body?.length ?: 0) <= MAX_BODY &&
                 (t == null || mayWrite(t, c.origin)) &&
+                (t == null || !t.fieldMerge || c.body == null || FieldRecord.isValid(c.body, c.hlc)) &&
                 runCatching { Ed25519.verify(author!!.signingPublic, c.signedBytes(appId), decodeB64Strict(c.signature)) }.getOrDefault(false)
             if (!valid) {
                 rejected++
@@ -325,6 +362,10 @@ class SyncEngine(
                 continue
             }
             val cur = store.current(c.type, c.id)
+            if (t.fieldMerge) {
+                mergeFields(t, c, cur)?.let { toApply += it }
+                continue
+            }
             val merge = t.merge
             // A newer change wins outright (if the other device merged, it already holds both versions).
             // An older change from another device would be lost, so a type with a merge function combines it
@@ -344,8 +385,36 @@ class SyncEngine(
                 else -> store.accept(c, isCurrent = false) // older than what we have; keep for forwarding
             }
         }
+        store.commit()
         if (toApply.isNotEmpty()) adapter.apply(toApply)
         toApply.size to rejected
+    }
+
+    /**
+     * Per-field types: every arrival, newer or older, is joined with the current version (the join is
+     * order-independent, so this never ping-pongs). Returns the change to apply, if the record changed.
+     */
+    private fun mergeFields(t: RecordType, c: Change, cur: Change?): Change? {
+        if (cur == null) {
+            store.accept(c, isCurrent = true)
+            return c
+        }
+        val joined = FieldRecord.join(cur.body, c.body)
+        return when {
+            joined == c.body && joined == cur.body -> { store.accept(c, isCurrent = c.hlc > cur.hlc); null }
+            joined == c.body -> { store.accept(c, isCurrent = true); c }
+            joined == cur.body -> { store.accept(c, isCurrent = false); null }
+            mayWrite(t, myId) -> {
+                store.accept(c, isCurrent = false)
+                clock.observe(cur.hlc)
+                val merged = Change.create(appId, c.type, c.id, joined, clock.tick(), identity)
+                store.accept(merged, isCurrent = true)
+                merged
+            }
+            // Can't write a merged version (owned type): fall back to the later change.
+            c.hlc > cur.hlc -> { store.accept(c, isCurrent = true); c }
+            else -> { store.accept(c, isCurrent = false); null }
+        }
     }
 
     companion object {

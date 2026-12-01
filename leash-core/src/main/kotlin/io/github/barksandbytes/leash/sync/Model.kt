@@ -106,14 +106,24 @@ sealed interface Owner {
  * A kind of record an app syncs. By default the change with the later clock wins for the whole record.
  * [merge] can combine two versions made on different devices instead: it returns the merged JSON body
  * (or null for deleted), which Leash records as a new change from this device.
+ *
+ * [fieldMerge] (see [perField]) merges field by field instead: bodies are [FieldRecord]s written with
+ * [SyncEngine.recordFields], the later edit wins per field, and deletes always win.
  */
 class RecordType(
     val name: String,
     val owner: Owner = Owner.Anyone,
     val merge: ((current: Change, incoming: Change) -> String?)? = null,
+    val fieldMerge: Boolean = false,
 ) {
     init {
         require(name.matches(Regex("^[a-zA-Z0-9_.-]{1,64}$"))) { "Record type names are 1-64 of a-z, 0-9, _ . -" }
+        require(!(fieldMerge && merge != null)) { "A record type merges per field or with a merge function, not both" }
+    }
+
+    companion object {
+        /** A type whose records merge field by field (later edit wins per field; deletes win). */
+        fun perField(name: String, owner: Owner = Owner.Anyone) = RecordType(name, owner, fieldMerge = true)
     }
 }
 
