@@ -49,9 +49,9 @@ jobs:
       - name: Pair two devices over a real onion service
         env:
           LEASH_TOR_BINARY: ${{ matrix.tor == 'system' && '/usr/bin/tor' || 'bundled' }}
-        run: ./gradlew :leash-tor:test --stacktrace -i
+        run: ./gradlew :leash-tor:test --stacktrace --rerun-tasks
       - name: Upload test reports
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: tor-live-reports-${{ matrix.tor }}
