@@ -61,11 +61,13 @@ class FuzzTest {
     @Test
     fun membershipJson() {
         val log = MembershipLog.found(a).add(a, b.info, 5).rename(b, b.info, "Bee", 6)
-        val seeds = listOf(log.toJson().toByteArray(), MembershipLog.found(b).toJson().toByteArray())
+        val other = MembershipLog.found(b)
+        val seeds = listOf(log.toJson().toByteArray(), other.toJson().toByteArray())
+        val known = log.entries + other.entries
         Fuzz.run("membership", seeds, 5_000, setOf(MembershipException::class)) { input ->
             val parsed = MembershipLog.fromJson(input.decodeToString())
             // A mutation that still parses must not have changed any signed field.
-            parsed.entries.forEach { e -> if (e !in log.entries && e !in MembershipLog.found(b).entries) fail("Accepted a modified entry") }
+            parsed.entries.forEach { e -> if (e !in known) fail("Accepted a modified entry: $e") }
         }
     }
 

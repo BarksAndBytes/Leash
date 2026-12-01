@@ -251,7 +251,9 @@ class SyncEngine(
         for (c in changes) {
             val t = types[c.type]
             val author = membersById[c.origin]
+            // Changes stamped far in the future would win every conflict for as long as the clock is wrong.
             val valid = t != null && author != null && mayWrite(t, c.origin) && c.hlc.node == c.origin &&
+                c.hlc.wallMillis <= now() + HlcClock.MAX_DRIFT_MS &&
                 c.id.length in 1..256 &&
                 runCatching { Ed25519.verify(author.signingPublic, c.signedBytes(), io.github.barksandbytes.leash.pairing.decodeB64Strict(c.signature)) }.getOrDefault(false)
             if (!valid) {
