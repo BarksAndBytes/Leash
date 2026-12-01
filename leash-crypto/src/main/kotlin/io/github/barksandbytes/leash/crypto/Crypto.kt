@@ -51,7 +51,12 @@ object X25519 {
     fun dh(privateKey: ByteArray, publicKey: ByteArray): ByteArray {
         require(privateKey.size == KEY_BYTES && publicKey.size == KEY_BYTES) { "X25519 keys must be 32 bytes" }
         val out = ByteArray(KEY_BYTES)
-        X25519PrivateKeyParameters(privateKey, 0).generateSecret(X25519PublicKeyParameters(publicKey, 0), out, 0)
+        try {
+            X25519PrivateKeyParameters(privateKey, 0).generateSecret(X25519PublicKeyParameters(publicKey, 0), out, 0)
+        } catch (e: IllegalStateException) {
+            // Bouncy Castle refuses an all-zero shared secret itself.
+            throw AuthenticationException("Invalid public key")
+        }
         if (out.all { it == 0.toByte() }) throw AuthenticationException("Invalid public key")
         return out
     }
