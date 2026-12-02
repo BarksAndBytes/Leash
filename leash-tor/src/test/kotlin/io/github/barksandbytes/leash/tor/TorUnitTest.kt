@@ -3,7 +3,6 @@ package io.github.barksandbytes.leash.tor
 import java.io.BufferedReader
 import java.io.DataInputStream
 import java.io.StringReader
-import java.net.InetAddress
 import java.net.ServerSocket
 import kotlin.concurrent.thread
 import kotlin.test.Test
@@ -48,7 +47,7 @@ class TorUnitTest {
 
     /** A tiny fake SOCKS5 server that answers with [code]. */
     private fun fakeSocks(code: Int, seen: StringBuilder): Int {
-        val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val server = ServerSocket(0, 1, TOR_LOOPBACK)
         thread(isDaemon = true) {
             server.use {
                 val s = it.accept()
@@ -124,5 +123,32 @@ class TorUnitTest {
         assertEquals("armhf/tor", BundledTor.resourcePath("Linux", "arm"))
         assertEquals("x86_64/tor", BundledTor.resourcePath("Linux", "amd64"))
         assertNull(BundledTor.resourcePath("Mac OS X", "aarch64"))
+    }
+
+    @Test
+    fun torLoopbackIsIpv4() {
+        // Tor listens on 127.0.0.1 only; ::1 (Android's default loopback) is refused.
+        assertEquals("127.0.0.1", TOR_LOOPBACK.hostAddress)
+        assertTrue(TOR_LOOPBACK.isLoopbackAddress)
+    }
+
+    @Test
+    fun logDrainSurvivesStreamClosedMidRead() {
+        val lines = "one\ntwo\nthree\n".toByteArray()
+        val input = object : java.io.InputStream() {
+            var i = 0
+            override fun read(): Int =
+                if (i < lines.size) lines[i++].toInt() else throw java.io.InterruptedIOException("Tor stopped")
+        }
+        val tail = ArrayDeque<String>()
+        TorProcess.drainLog(input, tail) // must not throw
+        assertEquals(listOf("one", "two", "three"), tail.toList())
+    }
+
+    @Test
+    fun logDrainKeepsOnlyTheTail() {
+        val tail = ArrayDeque<String>()
+        TorProcess.drainLog((1..30).joinToString("\n").byteInputStream(), tail, keep = 5)
+        assertEquals(listOf("26", "27", "28", "29", "30"), tail.toList())
     }
 }

@@ -2,7 +2,6 @@ package io.github.barksandbytes.leash.tor
 
 import java.io.DataInputStream
 import java.io.IOException
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 
@@ -14,7 +13,7 @@ object Socks5 {
         require(port in 1..65535) { "Bad port" }
         val s = Socket()
         try {
-            s.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), proxyPort), 5_000)
+            s.connect(InetSocketAddress(TOR_LOOPBACK, proxyPort), 5_000)
             s.soTimeout = timeoutMs
             val out = s.getOutputStream()
             val input = DataInputStream(s.getInputStream())

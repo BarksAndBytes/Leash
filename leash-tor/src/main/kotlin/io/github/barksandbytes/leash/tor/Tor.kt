@@ -3,9 +3,9 @@ package io.github.barksandbytes.leash.tor
 import io.github.barksandbytes.leash.channel.Link
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -73,14 +73,7 @@ class TorProcess private constructor(
             val process = ProcessBuilder(cmd).redirectErrorStream(true).start()
             // Drain Tor's log so it never blocks on a full pipe; keep the tail for error messages.
             val tail = ArrayDeque<String>()
-            Thread({
-                process.inputStream.bufferedReader().forEachLine { line ->
-                    synchronized(tail) {
-                        tail.addLast(line)
-                        if (tail.size > 20) tail.removeFirst()
-                    }
-                }
-            }, "leash-tor-log").apply { isDaemon = true }.start()
+            Thread({ drainLog(process.inputStream, tail) }, "leash-tor-log").apply { isDaemon = true }.start()
 
             try {
                 val deadline = System.currentTimeMillis() + startTimeoutMs
@@ -99,6 +92,25 @@ class TorProcess private constructor(
             } catch (e: Exception) {
                 process.destroyForcibly()
                 throw if (e is TorException) e else TorException("Couldn't start Tor: ${e.message}")
+            }
+        }
+
+        /**
+         * Reads Tor's log until it ends, keeping the last [keep] lines in [tail].
+         * Stopping Tor closes the stream mid-read; on Android that throws
+         * (InterruptedIOException) instead of ending quietly, and an uncaught
+         * exception on this thread would close the whole app. It just ends the log.
+         */
+        internal fun drainLog(input: InputStream, tail: ArrayDeque<String>, keep: Int = 20) {
+            try {
+                input.bufferedReader().forEachLine { line ->
+                    synchronized(tail) {
+                        tail.addLast(line)
+                        if (tail.size > keep) tail.removeFirst()
+                    }
+                }
+            } catch (e: IOException) {
+                // Tor stopped; nothing more to read.
             }
         }
 
@@ -130,7 +142,7 @@ class TorTransport(private val tor: TorProcess) {
      */
     fun listen(savedKey: String? = null): Pair<TorListener, OnionService> {
         val server = ServerSocket()
-        server.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
+        server.bind(InetSocketAddress(TOR_LOOPBACK, 0))
         try {
             val key = savedKey ?: "NEW:ED25519-V3"
             require(savedKey == null || KEY.matches(savedKey)) { "Saved onion key has the wrong format" }

@@ -5,7 +5,6 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStream
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 
@@ -90,7 +89,7 @@ class TorController private constructor(private val socket: Socket) : Closeable 
 
         fun connect(port: Int, timeoutMs: Int = 5_000): TorController {
             val s = Socket()
-            s.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), timeoutMs)
+            s.connect(InetSocketAddress(TOR_LOOPBACK, port), timeoutMs)
             s.soTimeout = 60_000
             return TorController(s)
         }
